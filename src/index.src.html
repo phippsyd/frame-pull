@@ -537,7 +537,7 @@ function pumpWorker() {
   if (!job) return;
   busy = true;
   const id = nextId++; job.msg.id = id; pending.set(id, job);
-  if (state.driver === 'webcodecs' && job.msg.type === 'frame' && !job.msg.exact) {
+  if (state.driver === 'webcodecs' && job.msg.type === 'frame' && !job.msg.exact && state.rangeMode === 'auto' && state.matrixMode === 'auto') {
     job.timer = setTimeout(() => { wcFailed(new Error('it took too long')); onWorkerMsg({ data: { id, error: 'hardware decode timed out' } }); }, 15000);
     wcJob(job.msg).then(m => onWorkerMsg({ data: { ...m, id } }), e => { wcFailed(e); onWorkerMsg({ data: { id, error: String(e && e.message || e) } }); });
   } else {
@@ -764,7 +764,14 @@ async function loadSource(file, isSample) {
     tcStart: meta && meta.tcStart != null ? meta.tcStart : 0, hasTC: !!(meta && meta.tcStart != null), tcBase: meta && meta.tcBase ? meta.tcBase : Math.round(num / den), tcDrop: !!(meta && meta.tcDrop), isSample: !!isSample };
   if (!info.intra) {
     // long-GOP: preview through the hardware decoder (raw planes, our own maths); stills stay on the built-in decoder
-    const why = await setupWebCodecs(state.src);
+    let why = await setupWebCodecs(state.src);
+    if (!why) {
+      wc.fullFix = null;
+      try {
+        const chk = await wcSelfCheck(state.src); state.wcCheck = chk;
+        if (!chk.ok) why = 'its pixels didn\u2019t match the export (difference ' + chk.diff.toFixed(1) + ')';
+      } catch (e) { why = 'the preview check failed: ' + (e && e.message || e); }
+    }
     if (!why) state.driver = 'webcodecs';
     else { state.wcWhy = why; toast('Hardware preview isn\u2019t available (' + why + '), so scrubbing uses the built-in decoder and will be slower.'); }
   }
@@ -789,7 +796,7 @@ function detectBars() {
 /* ---------- hardware preview for H.264 / HEVC (WebCodecs) ----------
    The hardware decoder hands back raw Y'CbCr planes; the matrix and range are applied here with the same
    maths as the built-in decoder. Nothing goes through Safari's video player (Apple's 1.961 path). */
-const wc = { config: null, dec: null, onFrame: null, err: null, buf: null };
+const wc = { config: null, dec: null, onFrame: null, err: null, buf: null, fullFix: null };
 const hex2 = n => n.toString(16).padStart(2, '0').toUpperCase();
 function codecString(ed, tag) {
   const d = ed.data; if (!d || d.length < 4) return null;
@@ -872,10 +879,40 @@ async function wcToRGBA(f, m, matrix, full, lut) {
   }
   return { w: ow, h: oh, data: out };
 }
+// Range of the planes the hardware decoder actually returned. On iPhone, VideoToolbox can hand back full-range planes
+// for a legal-range file; expanding those again by the file's tag crushes blacks and clips whites.
+function wcFull(f, s) {
+  if (wc.fullFix != null) return wc.fullFix;
+  const fr = f.colorSpace && f.colorSpace.fullRange;
+  return fr === true ? 1 : fr === false ? 0 : fullFor(s);
+}
 async function wcJob(m) {
   const s = state.src, f = await wcDecode(m.idx);
-  try { const r = await wcToRGBA(f, m, matrixFor(s), fullFor(s), m.lut); return { idx: m.idx, ...r }; }
+  try { const r = await wcToRGBA(f, m, matrixFor(s), wcFull(f, s), m.lut); return { idx: m.idx, ...r }; }
   finally { f.close(); }
+}
+// Per-file check: decode one frame through the hardware preview and through the export decoder and compare.
+// Picks the plane range that matches the export; if nothing matches, the preview falls back to the export decoder.
+async function wcSelfCheck(s) {
+  const idx = Math.min(s.frames - 1, Math.floor(s.frames * 0.3)), step = Math.max(1, Math.floor(s.w / 320)), lut = lutFor('pass');
+  const geo = { x: 0, y: 0, w: s.w, h: s.h, step };
+  const exact = await rawCall({ type: 'frame', idx, lut, ...geo });
+  const f = await wcDecode(idx);
+  try {
+    const reported = f.colorSpace && f.colorSpace.fullRange;
+    let best = null;
+    for (const fix of [null, 1, 0]) {
+      wc.fullFix = fix;
+      const r = await wcToRGBA(f, geo, matrixFor(s), wcFull(f, s), lut);
+      let d = 0; const n = Math.min(r.data.length, exact.data.length);
+      for (let i = 0; i < n; i += 4) d += Math.abs(r.data[i] - exact.data[i]) + Math.abs(r.data[i + 1] - exact.data[i + 1]) + Math.abs(r.data[i + 2] - exact.data[i + 2]);
+      d /= (n / 4) * 3;
+      if (!best || d < best.d) best = { fix, d };
+      if (d < 1) break;
+    }
+    wc.fullFix = best.d < 1.5 ? best.fix : null;
+    return { ok: best.d < 1.5, diff: best.d, fix: best.fix, reported, format: f.format };
+  } finally { f.close(); }
 }
 function wcFailed(e) {
   if (state.driver !== 'webcodecs') return;
@@ -1154,6 +1191,7 @@ function renderFacts() {
     ['Codec', m ? (CODECS[m.codec] || m.codec) : 'ProRes'], ['Picture', `${s.w}×${s.h}`],
     ['Decoder', state.driver === 'webcodecs' ? 'Preview: hardware decoder (WebCodecs), our matrix and range maths. Stills: built-in decoder.'
       : 'Built-in decoder for preview and stills' + (state.wcWhy ? ' (hardware preview unavailable: ' + state.wcWhy + ')' : '')],
+    ...(state.driver === 'webcodecs' && state.wcCheck ? [['Preview check', 'matches the export (difference ' + state.wcCheck.diff.toFixed(2) + '; decoder planes ' + (wc.fullFix === 1 ? 'full range' : wc.fullFix === 0 ? 'legal range' : (state.wcCheck.reported === true ? 'full range, as reported' : state.wcCheck.reported === false ? 'legal range, as reported' : 'range from file')) + ', ' + state.wcCheck.format + ')' + (state.rangeMode !== 'auto' || state.matrixMode !== 'auto' ? '. Overrides on, so the preview uses the built-in decoder.' : '')]] : []),
     ['Frame rate', `${s.num}/${s.den} = ${+s.fps.toFixed(3)} fps${s.fpsKnown ? '' : ' (assumed)'}`], ['Frames', s.frames],
     ['Start TC', s.hasTC ? tcOf(0) : 'none in file (counting from 00:00:00:00)'],
     ['Matrix used', MATRIX_NAME[matrixFor(s)] + (state.matrixMode !== 'auto' ? ' (override)' : i.matrix === 2 ? (s.h >= 720 ? ' (untagged, HD rule)' : ' (untagged, SD rule)') : ' (from tag)')],
