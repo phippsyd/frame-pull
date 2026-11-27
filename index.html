@@ -108,7 +108,11 @@ header { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .jog .lbl { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; color: var(--dim); letter-spacing: 0.08em; text-transform: uppercase; pointer-events: none; }
 .jog.active { border-color: var(--accent); }
 
-.keys { display: grid; grid-template-columns: 1fr 1.6fr 1fr; gap: 8px; }
+.keys { display: grid; grid-template-columns: 1fr 1fr 1fr 1.7fr; gap: 8px; }
+.key.play svg { width: 20px; height: 20px; fill: currentColor; }
+.speed { flex: none; font: 600 12px var(--font-mono); color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 11px; cursor: pointer; }
+.buffering { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.65); color: #eee; font-size: 13px; padding: 8px 12px; border-radius: 999px; pointer-events: none; }
+.buffering .spin { width: 16px; height: 16px; border-width: 2px; }
 .key { height: 46px; border-radius: var(--r); border: 1px solid var(--line); background: var(--panel); font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; font-family: var(--font-mono); font-size: 14px; }
 .key:active { background: var(--raise); }
 .key.mark { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-family: var(--font-body); font-size: 16px; font-weight: 700; }
@@ -194,6 +198,7 @@ select { background: var(--bg); color: var(--fg); border: 1px solid var(--line);
     <canvas id="view"></canvas>
     <div class="guides" id="guides" hidden></div>
     <div class="toast" id="toast" role="status" hidden></div>
+    <div class="buffering" id="buffering" role="status" hidden><div class="spin" aria-hidden="true"></div>Buffering…</div>
     <div class="waiting" id="waiting" role="status" hidden><div>
       <div class="spin" aria-hidden="true"></div>
       <strong>Waiting for your file…</strong>
@@ -209,14 +214,16 @@ select { background: var(--bg); color: var(--fg); border: 1px solid var(--line);
   <div class="transport">
     <div class="readout">
       <div class="tcwrap"><div class="tc" id="tc">--:--:--:--</div><div class="fr" id="fr">frame – / –</div></div>
+      <button class="speed" id="speedBtn" aria-label="Playback speed">1×</button>
 
     </div>
     <div class="strip" id="strip"><canvas id="stripCv"></canvas><div class="ticks" id="ticks"></div><div class="head"><i id="head"></i></div></div>
     <div class="jog" id="jog"><div class="ribs" id="ribs"></div><div class="lbl">Jog wheel</div></div>
     <div class="keys">
       <button class="key" id="prev" aria-label="Back one frame">‹ 1f</button>
-      <button class="key mark" id="markBtn">Mark still</button>
+      <button class="key play" id="playBtn" aria-label="Play"></button>
       <button class="key" id="next" aria-label="Forward one frame">1f ›</button>
+      <button class="key mark" id="markBtn">Mark still</button>
     </div>
     <div class="tray" id="tray" hidden></div>
     <div class="bar">
@@ -350,6 +357,12 @@ function createCore(wasmModule, readSync, log) {
       if (!p) throw new Error('16-bit PNG encode failed (out of memory?)');
       const out = new Uint8Array(mem.buffer.slice(p, p + infoArr()[29])); X.fp_png16_free(); return out;
     },
+    pktSeek(n) { return X.fp_pkt_seek(n); },
+    pktRead(count) {
+      const out = []; let eof = false;
+      for (let k = 0; k < count; k++) { const p = X.fp_pkt_next(); if (!p) { eof = true; break; } const i = infoArr(); out.push({ data: new Uint8Array(mem.buffer.slice(p, p + i[25])), key: !!i[26], idx: i[27], dts: i[28] }); }
+      return { packets: out, eof };
+    },
     jpeg(rgba, w, h, quality) {
       const ip = X.fp_malloc(rgba.length); if (!ip) throw new Error('out of memory');
       u8().set(rgba, ip);
@@ -410,6 +423,8 @@ onmessage = e => {
       postMessage({ id: m.id, idx: m.idx, w: m.w, h: m.h, jpeg: j, dec: d }, [j.buffer]); return;
     }
     if (m.type === 'extradata') { const ed = core.extradata(); postMessage({ id: m.id, codec: ed.codec, data: ed.data }); return; }
+    if (m.type === 'pbseek') { if (core.pktSeek(m.idx) < 0) throw new Error('seek failed'); postMessage({ id: m.id }); return; }
+    if (m.type === 'pbpackets') { const r = core.pktRead(m.count || 8); postMessage({ id: m.id, packets: r.packets, eof: r.eof }, r.packets.map(x => x.data.buffer)); return; }
     if (m.type === 'packets') { const p = core.packets(m.idx, m.after || 6); postMessage({ id: m.id, packets: p }, p.map(x => x.data.buffer)); return; }
     if (m.type === 'selftest') {
       const tf = m.file, tr = new FileReaderSync();
@@ -678,6 +693,7 @@ async function startDecoder() {
 
 /* ---------- frames ---------- */
 function goTo(f) {
+  if (pb.on) pbStop(false);
   if (!state.src) return;
   f = Math.max(0, Math.min(state.src.frames - 1, Math.round(f)));
   state.cur = f; renderReadout();
@@ -811,6 +827,7 @@ function b64ToBlob(b64, type) { const bin = atob(b64), a = new Uint8Array(bin.le
 async function loadSource(file, isSample) {
   if (state.decoder.status !== 'ready') { showEmpty('The decoder didn\u2019t start.', state.decoder.msg || ''); return; }
   showEmpty(isSample ? 'Opening the test chart…' : 'Opening ' + file.name + '…', isSample ? '' : (file.size / 1e9 >= 1 ? (file.size / 1e9).toFixed(1) + ' GB' : Math.round(file.size / 1e6) + ' MB') + ' \u00b7 reading the header', true);
+  pbStop(false); pbKill();
   state.src = null; state.marks = []; state.crop = null; state.shown = -1; thumbQ = []; zv.zoom = 1; zv.cx = zv.cy = null; renderZoomBadge();
   state.rendered.forEach(r => URL.revokeObjectURL(r.url)); state.rendered = [];
   renderAll();
@@ -917,11 +934,12 @@ async function wcDecode(idx) {   // resolves to a VideoFrame; the caller closes 
 const WC_FMT = { I420: [1, 1, 0, 3, 8], I420P10: [1, 1, 1, 3, 10], I420P12: [1, 1, 1, 3, 12], I422: [1, 0, 0, 3, 8], I422P10: [1, 0, 1, 3, 10], I422P12: [1, 0, 1, 3, 12],
   I444: [0, 0, 0, 3, 8], I444P10: [0, 0, 1, 3, 10], I444P12: [0, 0, 1, 3, 12], NV12: [1, 1, 0, 2, 8] };
 // Same conversion as fp_render in the built-in decoder: bilinear chroma, 4:2:0 chroma between rows, co-sited horizontally.
-async function wcToRGBA(f, m, matrix, full, lut) {
+async function wcToRGBA(f, m, matrix, full, lut, holder) {
+  const H = holder || wc;
   const spec = WC_FMT[f.format]; if (!spec) throw new Error('the hardware decoder gave ' + (f.format || 'an unreadable') + ' frames');
-  const size = f.allocationSize(); if (!wc.buf || wc.buf.byteLength < size) wc.buf = new ArrayBuffer(size);
-  const u8 = new Uint8Array(wc.buf, 0, size), layout = await f.copyTo(u8);
-  const [sw, shh, wide, np, depth] = spec, d16 = wide ? new Uint16Array(wc.buf, 0, size >> 1) : null;
+  const size = f.allocationSize(); if (!H.buf || H.buf.byteLength < size) H.buf = new ArrayBuffer(size);
+  const u8 = new Uint8Array(H.buf, 0, size), layout = await f.copyTo(u8);
+  const [sw, shh, wide, np, depth] = spec, d16 = wide ? new Uint16Array(H.buf, 0, size >> 1) : null;
   const FW = f.visibleRect ? f.visibleRect.width : f.displayWidth, FH = f.visibleRect ? f.visibleRect.height : f.displayHeight;
   const cw = (FW + (1 << sw) - 1) >> sw, ch = (FH + (1 << shh) - 1) >> shh;
   let Kr = 0.2126, Kb = 0.0722; if (matrix === 1) { Kr = 0.299; Kb = 0.114; } else if (matrix === 2) { Kr = 0.2627; Kb = 0.0593; }
@@ -1079,6 +1097,158 @@ async function colourTest() {
   } catch (e) { out.textContent = 'The test couldn’t run: ' + e.message; }
 }
 
+/* ---------- playback ----------
+   Every frame, in order, at real (or half) speed. Frames are decoded ahead into a small buffer; if decoding can't keep
+   up, playback pauses on "Buffering…" until a couple of seconds are ready, then carries on. Silent.
+   ProRes (intra-only): a pool of decoders in parallel. H.264/HEVC: the hardware decoder fed by its own demux worker.
+   Long-GOP without hardware decode, or with colour overrides: one built-in decoder stepping forward. */
+const pb = { on: false, gen: 0, rate: 1, cache: new Map(), holder: { buf: null }, pool: [], poolFile: null, demux: null, demuxFile: null, dec: null, raf: 0, bufT: 0 };
+const PB_BUDGET = 160e6;   // bytes of decoded frames held ahead
+function pbWorker() {
+  const w = new Worker(workerUrl), pend = new Map(); let id = 0;
+  const failAll = msg => { pend.forEach(p => p.rej(new Error(msg))); pend.clear(); };
+  w.onmessage = e => { const p = pend.get(e.data.id); if (!p) return; pend.delete(e.data.id); if (e.data.error) p.rej(new Error(e.data.error)); else p.res(e.data); };
+  w.onerror = ev => { if (ev.preventDefault) ev.preventDefault(); failAll('a playback decoder stopped' + (ev.message ? ' (' + ev.message + ')' : '')); };
+  return {
+    call(msg, tr) { return new Promise((res, rej) => { msg.id = ++id; msg.range = state.rangeMode; msg.matrix = state.matrixMode; pend.set(msg.id, { res, rej }); w.postMessage(msg, tr || []); }); },
+    kill() { try { w.terminate(); } catch (e) {} failAll('stopped'); },
+  };
+}
+async function pbOpenWorker(file) {
+  const w = pbWorker();
+  await w.call({ type: 'init', module: wasmModule });
+  const o = await w.call({ type: 'open', file });
+  if (o.info.error) { w.kill(); throw new Error('the file wouldn’t open (' + o.info.error + ')'); }
+  return w;
+}
+function pbKill() {
+  pb.pool.forEach(w => w.kill()); pb.pool = []; pb.poolFile = null;
+  if (pb.demux) pb.demux.kill(); pb.demux = null; pb.demuxFile = null;
+  if (pb.dec && pb.dec.state !== 'closed') try { pb.dec.close(); } catch (e) {}
+  pb.dec = null;
+}
+const pbUsesWC = s => !s.info.intra && state.driver === 'webcodecs' && state.rangeMode === 'auto' && state.matrixMode === 'auto';
+async function pbStart() {
+  const s = state.src; if (!s || pb.on) return;
+  const start = state.cur >= s.frames - 1 ? 0 : state.cur;
+  const gen = ++pb.gen; pb.on = true; renderPlay();
+  pb.step = Math.max(viewStep(), Math.ceil(s.w / 1280));
+  const fb = Math.floor(s.w / pb.step) * Math.floor(s.h / pb.step) * 4;
+  pb.ahead = Math.max(8, Math.min(Math.round(s.fps * 2.5), Math.floor(PB_BUDGET / fb)));
+  Object.assign(pb, { start, shown: start - 1, req: start, produced: start - 1, inflight: 0, converting: 0, fetching: false, eof: false, done: false, failed: 0, chain: Promise.resolve() });
+  pb.cache.clear();
+  pb.mode = s.info.intra ? 'pool' : pbUsesWC(s) ? 'wc' : 'seq';
+  pb.resumeAt = Math.min(pb.ahead, Math.max(3, Math.round(s.fps * 0.4)));   // start quickly; after a stall, refill fully
+  pbBuffering(true);
+  try {
+    if (pb.mode === 'wc') {
+      if (pb.demuxFile !== s.file) { if (pb.demux) pb.demux.kill(); pb.demux = await pbOpenWorker(s.file); pb.demuxFile = s.file; }
+      if (gen !== pb.gen) return;
+      if (pb.dec && pb.dec.state !== 'closed') try { pb.dec.close(); } catch (e) {}
+      pb.dec = new VideoDecoder({ output: f => pbOnFrame(f, s, gen), error: e => { if (gen === pb.gen) { toast('Playback stopped: ' + e.message); pbStop(); } } });
+      pb.dec.configure(wc.config);
+      await pb.demux.call({ type: 'pbseek', idx: start });
+    } else {
+      const K = pb.mode === 'seq' ? 1 : Math.max(1, Math.min(s.w * s.h > 4.5e6 ? 2 : 3, (navigator.hardwareConcurrency || 4) - 1));
+      if (pb.poolFile !== s.file || pb.pool.length < K) {
+        pb.pool.forEach(w => w.kill());
+        pb.pool = await Promise.all(Array.from({ length: K }, () => pbOpenWorker(s.file))); pb.poolFile = s.file;
+      }
+    }
+  } catch (e) { if (gen === pb.gen) { toast('Playback couldn’t start: ' + e.message); pbStop(); } return; }
+  if (gen !== pb.gen) return;
+  pbFill(s, gen);
+  pb.raf = requestAnimationFrame(t => pbTick(t, s, gen));
+}
+function pbStop(render = true) {
+  if (!pb.on) return;
+  pb.on = false; pb.gen++; cancelAnimationFrame(pb.raf); pbBuffering(false); pb.cache.clear();
+  if (pb.dec && pb.dec.state === 'configured') try { pb.dec.reset(); } catch (e) {}
+  renderPlay();
+  if (render && state.src) { viewDirty = true; pumpWorker(); }   // redraw the paused frame at full preview quality
+}
+function pbFill(s, gen) {
+  if (gen !== pb.gen) return;
+  if (pb.mode === 'wc') { pbFillWC(s, gen); return; }
+  const K = pb.pool.length, maxIn = pb.mode === 'seq' ? 1 : K * 2;
+  while (pb.inflight < maxIn && pb.req < s.frames && pb.req - pb.shown <= pb.ahead) {
+    const idx = pb.req++, w = pb.pool[pb.mode === 'seq' ? 0 : idx % K]; pb.inflight++;
+    w.call({ type: 'frame', idx, step: pb.step, x: 0, y: 0, w: s.w, h: s.h, lut: viewLut() }).then(m => {
+      if (gen !== pb.gen) return; pb.inflight--; pb.cache.set(idx, { w: m.w, h: m.h, data: m.data });
+    }, e => {
+      if (gen !== pb.gen) return; pb.inflight--;
+      if (++pb.failed > 3) { toast('Playback stopped: ' + e.message); pbStop(); }
+    });
+  }
+  if (pb.req >= s.frames && pb.inflight === 0) pb.done = true;
+}
+async function pbFillWC(s, gen) {
+  if (pb.fetching || pb.eof) return;
+  if (pb.produced - pb.shown + pb.converting + pb.dec.decodeQueueSize >= pb.ahead) return;
+  pb.fetching = true;
+  try {
+    const r = await pb.demux.call({ type: 'pbpackets', count: 8 });
+    if (gen !== pb.gen) return;
+    for (const p of r.packets) pb.dec.decode(new EncodedVideoChunk({ type: p.key ? 'key' : 'delta', timestamp: Math.max(0, p.idx < 0 ? p.dts : p.idx) * 1000, data: p.data }));
+    if (r.eof) { pb.eof = true; await pb.dec.flush(); await pb.chain; if (gen === pb.gen) pb.done = true; }
+  } catch (e) { if (gen === pb.gen) { toast('Playback stopped: ' + e.message); pbStop(); } }
+  finally { if (gen === pb.gen) pb.fetching = false; }
+}
+function pbOnFrame(f, s, gen) {
+  const idx = Math.round(f.timestamp / 1000);
+  if (gen !== pb.gen || idx < pb.start) { f.close(); return; }
+  pb.converting++;
+  pb.chain = pb.chain.then(async () => {
+    try {
+      if (gen !== pb.gen) return;
+      const r = await wcToRGBA(f, { x: 0, y: 0, w: s.w, h: s.h, step: pb.step }, matrixFor(s), wcFull(f, s), viewLut(), pb.holder);
+      if (gen === pb.gen) { pb.cache.set(idx, r); if (idx > pb.produced) pb.produced = idx; }
+    } catch (e) { if (gen === pb.gen) { toast('Playback stopped: ' + e.message); pbStop(); } }
+    finally { f.close(); pb.converting--; }
+  });
+}
+function pbTick(now, s, gen) {
+  if (gen !== pb.gen) return;
+  const n = pb.shown + 1;
+  if (n >= s.frames) { pbStop(); return; }
+  const fr = pb.cache.get(n);
+  if (pb.buffering) {
+    let ready = 0; while (ready < pb.ahead && pb.cache.has(n + ready)) ready++;
+    if (fr && (ready >= Math.min(pb.resumeAt, s.frames - n) || pb.done)) { pbBuffering(false); pb.t0 = now; pb.f0 = n; }
+    else if (!fr && pb.done) { pbStop(); return; }                 // nothing more is coming (end of decodable frames)
+  } else if (!fr) {
+    if (pb.done) { pbStop(); return; }
+    pb.resumeAt = pb.ahead; pbBuffering(true);
+  } else {
+    const due = pb.t0 + (n - pb.f0) * 1000 / (s.fps * pb.rate);
+    if (now >= due - 4) {
+      if (view.width !== fr.w || view.height !== fr.h) { view.width = fr.w; view.height = fr.h; }
+      vctx.putImageData(new ImageData(fr.data, fr.w, fr.h), 0, 0);
+      pb.cache.delete(n); pb.shown = n;
+      state.cur = n; state.shown = n; state.shownStep = pb.step; renderReadout();
+      if (now - due > 250) { pb.t0 = now; pb.f0 = n; }                // fell behind (tab paused etc): re-anchor
+    }
+  }
+  pbFill(s, gen);
+  pb.raf = requestAnimationFrame(t => pbTick(t, s, gen));
+}
+function pbBuffering(on) {
+  pb.buffering = on; clearTimeout(pb.bufT);
+  if (on) pb.bufT = setTimeout(() => { if (pb.buffering && pb.on) $('buffering').hidden = false; }, 250);
+  else $('buffering').hidden = true;
+}
+const ICON_PLAY = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z"/></svg>';
+const ICON_PAUSE = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+function renderPlay() {
+  const b = $('playBtn'); b.innerHTML = pb.on ? ICON_PAUSE : ICON_PLAY; b.setAttribute('aria-label', pb.on ? 'Pause' : 'Play');
+  $('speedBtn').textContent = pb.rate === 1 ? '1×' : '½×';
+}
+function pbToggle() { if (pb.on) pbStop(); else pbStart(); }
+function pbSetRate(r) {
+  if (pb.on && !pb.buffering) { const now = performance.now(); pb.f0 = pb.shown + 1; pb.t0 = now; }
+  pb.rate = r; renderPlay();
+}
+
 /* ---------- marking ---------- */
 function thumbFromView() {
   const src = state.src, r = viewRect(), k = view.width / src.w, w = 444, h = Math.max(1, Math.round(w * r.h / r.w));
@@ -1212,7 +1382,7 @@ function renderMarks() {
   $('ticks').innerHTML = s ? state.marks.map(m => `<div class="tick" style="left:${(m.f + 0.5) / s.frames * 100}%"></div>`).join('') : '';
   const n = state.marks.length;
   $('exportBtn').disabled = !n; $('exportBtn').textContent = n ? `Export ${n} still${n > 1 ? 's' : ''}` : 'Export stills';
-  ['prev', 'next', 'markBtn'].forEach(id => $(id).disabled = !s);
+  ['prev', 'next', 'markBtn', 'playBtn'].forEach(id => $(id).disabled = !s);
 }
 function renderChips() {
   const s = state.src, c = $('chips'); c.innerHTML = '';
@@ -1293,6 +1463,10 @@ $('file').onchange = e => {
 // belt and braces for older iOS: swallow the double-tap gesture on controls
 document.addEventListener('dblclick', e => { if (e.target.closest('button, .strip, .jog, .stage')) e.preventDefault(); }, { passive: false });
 $('prev').onclick = () => goTo(state.cur - 1);
+$('playBtn').onclick = pbToggle;
+$('speedBtn').onclick = () => pbSetRate(pb.rate === 1 ? 0.5 : 1);
+document.addEventListener('visibilitychange', () => { if (document.hidden) pbStop(); });
+renderPlay();
 $('next').onclick = () => goTo(state.cur + 1);
 $('markBtn').onclick = toggleMark;
 (() => {
@@ -1331,6 +1505,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'ArrowLeft') { goTo(state.cur - (e.shiftKey ? 10 : 1)); e.preventDefault(); }
   else if (e.key === 'ArrowRight') { goTo(state.cur + (e.shiftKey ? 10 : 1)); e.preventDefault(); }
   else if (e.key === 'm' || e.key === 'M') toggleMark();
+  else if (e.key === ' ') { pbToggle(); e.preventDefault(); }
 });
 function segBind(id, key, after) {
   const seg = $(id);
@@ -1348,21 +1523,22 @@ segBind('segFmt', 'fmt', syncFmtHint); syncFmtHint();
 function syncSuite() { $('lookMonitor').checked = !!state.opts.suite; $('suiteNote').hidden = !state.opts.suite; }
 function setLook(monitor) {
   if (state.opts.suite === monitor) return;
+  pbStop(false);
   state.opts.suite = monitor; saveOpts(); syncSuite(); renderChips(); thumbQ = []; viewDirty = true; pumpWorker(); buildStrip();
 }
 $('lookMonitor').onchange = e => setLook(e.target.checked);
 syncSuite();
 $('cropToggle').checked = state.opts.crop;
 $('cropToggle').onchange = e => { state.opts.crop = e.target.checked; saveOpts(); zv.zoom = 1; zv.cx = zv.cy = null; renderZoomBadge(); renderGuides(); layoutView(); viewDirty = true; pumpWorker(); drawPreview(); };
-$('exportBtn').onclick = () => { $('exportSheet').hidden = false; $('exOptions').hidden = false; $('exRun').hidden = true; renderCropInfo(); drawPreview(); };
+$('exportBtn').onclick = () => { pbStop(); $('exportSheet').hidden = false; $('exOptions').hidden = false; $('exRun').hidden = true; renderCropInfo(); drawPreview(); };
 $('exClose').onclick = () => $('exportSheet').hidden = true;
 $('exBack').onclick = () => { $('exOptions').hidden = false; $('exRun').hidden = true; drawPreview(); };
 $('renderBtn').onclick = renderStills;
 $('saveAll').onclick = saveAll;
 $('infoBtn').onclick = () => { renderFacts(); renderDecoder(); $('infoSheet').hidden = false; };
-$('rangeSel').onchange = e => { state.rangeMode = e.target.value; renderChips(); thumbQ = []; viewDirty = true; pumpWorker(); buildStrip(); detectBars(); renderFacts(); };
+$('rangeSel').onchange = e => { pbStop(false); state.rangeMode = e.target.value; renderChips(); thumbQ = []; viewDirty = true; pumpWorker(); buildStrip(); detectBars(); renderFacts(); };
 $('exportCheck').onclick = colourTest;
-$('matrixSel').onchange = e => { state.matrixMode = e.target.value; thumbQ = []; viewDirty = true; pumpWorker(); buildStrip(); renderFacts(); renderChips(); };
+$('matrixSel').onchange = e => { pbStop(false); state.matrixMode = e.target.value; thumbQ = []; viewDirty = true; pumpWorker(); buildStrip(); renderFacts(); renderChips(); };
 $('infoClose').onclick = () => $('infoSheet').hidden = true;
 $('fpsSel').onchange = () => { const s = state.src; if (s && !s.fpsKnown) { const [n, d] = $('fpsSel').value.split('/').map(Number); Object.assign(s, { num: n, den: d || 1, fps: n / (d || 1), tcBase: Math.round(n / (d || 1)) }); renderAll(); renderFacts(); } };
 [$('exportSheet'), $('infoSheet')].forEach(s => s.addEventListener('click', e => { if (e.target === s) s.hidden = true; }));

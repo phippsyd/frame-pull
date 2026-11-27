@@ -60,6 +60,12 @@ function createCore(wasmModule, readSync, log) {
       if (!p) throw new Error('16-bit PNG encode failed (out of memory?)');
       const out = new Uint8Array(mem.buffer.slice(p, p + infoArr()[29])); X.fp_png16_free(); return out;
     },
+    pktSeek(n) { return X.fp_pkt_seek(n); },
+    pktRead(count) {
+      const out = []; let eof = false;
+      for (let k = 0; k < count; k++) { const p = X.fp_pkt_next(); if (!p) { eof = true; break; } const i = infoArr(); out.push({ data: new Uint8Array(mem.buffer.slice(p, p + i[25])), key: !!i[26], idx: i[27], dts: i[28] }); }
+      return { packets: out, eof };
+    },
     jpeg(rgba, w, h, quality) {
       const ip = X.fp_malloc(rgba.length); if (!ip) throw new Error('out of memory');
       u8().set(rgba, ip);
