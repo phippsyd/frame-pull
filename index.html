@@ -111,6 +111,27 @@ header { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .keys { display: grid; grid-template-columns: 1fr 1fr 1fr 1.7fr; gap: 8px; }
 .key.play svg { width: 20px; height: 20px; fill: currentColor; }
 .speed { flex: none; font: 600 12px var(--font-mono); color: var(--dim); background: var(--panel); border: 1px solid var(--line); border-radius: 999px; padding: 6px 11px; cursor: pointer; }
+.pills { display: flex; gap: 6px; flex: none; }
+.cropbox { position: absolute; z-index: 2; outline: 1.5px solid var(--accent); box-shadow: 0 0 0 100vmax rgba(0,0,0,.55); pointer-events: none; }
+.ch { position: absolute; pointer-events: auto; touch-action: none; background: var(--accent); border-radius: 3px; cursor: grab; }
+.ch::before { content: ""; position: absolute; inset: -18px; }
+.ch.t, .ch.b { left: 50%; width: 48px; height: 6px; margin-left: -24px; } .ch.t { top: -3px; } .ch.b { bottom: -3px; }
+.ch.l, .ch.r { top: 50%; height: 48px; width: 6px; margin-top: -24px; } .ch.l { left: 0; } .ch.r { right: 0; }
+.ch.sel { background: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.croppanel { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; max-width: 900px; margin: 0 auto; background: var(--panel); border-top: 1px solid var(--line); border-radius: 16px 16px 0 0; display: grid; gap: 10px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 14px calc(14px + env(safe-area-inset-bottom, 0px)); }
+.cropdims { font-family: var(--font-mono); font-size: 11px; color: var(--dim); text-align: right; font-variant-numeric: tabular-nums; }
+.cropbar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+body.cropping .transport { visibility: hidden; }
+.still .cb { position: absolute; left: 4px; top: 4px; font: 600 10px var(--font-body); padding: 2px 6px; border-radius: 999px; background: rgba(0,0,0,.7); color: #fff; pointer-events: none; }
+.still .cb.check { background: var(--warn); color: #1a0d05; }
+.review { display: grid; gap: 10px; }
+.rv { display: grid; grid-template-columns: 112px minmax(0, 1fr) auto; gap: 10px; align-items: center; }
+.rv img { width: 112px; border-radius: 6px; background: #000; display: block; min-height: 40px; }
+.rvmeta { display: grid; gap: 2px; min-width: 0; font-size: 12px; }
+.rvmeta b { font-family: var(--font-mono); font-weight: 500; overflow-wrap: anywhere; }
+.rvmeta span { color: var(--dim); }
+.rv.check .rvmeta span { color: var(--warn); }
 .buffering { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2; display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,.65); color: #eee; font-size: 13px; padding: 8px 12px; border-radius: 999px; pointer-events: none; }
 .buffering .spin { width: 16px; height: 16px; border-width: 2px; }
 .key { height: 46px; border-radius: var(--r); border: 1px solid var(--line); background: var(--panel); font-weight: 600; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 6px; font-family: var(--font-mono); font-size: 14px; }
@@ -198,6 +219,7 @@ select { background: var(--bg); color: var(--fg); border: 1px solid var(--line);
     <canvas id="view"></canvas>
     <div class="guides" id="guides" hidden></div>
     <div class="toast" id="toast" role="status" hidden></div>
+    <div class="cropbox" id="cropBox" hidden><div class="ch t" data-e="top"></div><div class="ch b" data-e="bottom"></div><div class="ch l" data-e="left"></div><div class="ch r" data-e="right"></div></div>
     <div class="buffering" id="buffering" role="status" hidden><div class="spin" aria-hidden="true"></div>Buffering…</div>
     <div class="waiting" id="waiting" role="status" hidden><div>
       <div class="spin" aria-hidden="true"></div>
@@ -214,7 +236,7 @@ select { background: var(--bg); color: var(--fg); border: 1px solid var(--line);
   <div class="transport">
     <div class="readout">
       <div class="tcwrap"><div class="tc" id="tc">--:--:--:--</div><div class="fr" id="fr">frame – / –</div></div>
-      <button class="speed" id="speedBtn" aria-label="Playback speed">1×</button>
+      <div class="pills"><button class="speed" id="cropBtn">Crop</button><button class="speed" id="speedBtn" aria-label="Playback speed">1×</button></div>
 
     </div>
     <div class="strip" id="strip"><canvas id="stripCv"></canvas><div class="ticks" id="ticks"></div><div class="head"><i id="head"></i></div></div>
@@ -232,11 +254,24 @@ select { background: var(--bg); color: var(--fg); border: 1px solid var(--line);
   </div>
 </div>
 
+<div class="croppanel" id="cropPanel" hidden role="dialog" aria-label="Crop">
+  <div class="row"><b>Crop</b><span class="cropdims" id="cropDims"></span></div>
+  <div class="seg" id="cropEdge"><button data-e="top">Top</button><button data-e="bottom">Bottom</button><button data-e="left">Left</button><button data-e="right">Right</button></div>
+  <div class="cropbar"><button class="btn small" id="cropMinus">− 2px</button><button class="btn small" id="cropPlus">+ 2px</button><button class="btn small" id="cropAuto">Auto</button><button class="btn small" id="cropFull">Full frame</button></div>
+  <p class="hint" style="margin:0">Drag an edge on the picture, or pick one above and nudge it. + crops in, − crops out.</p>
+  <div class="bar" id="cropMain"><button class="btn" id="cropCancel">Cancel</button><button class="btn primary" id="cropApply">Apply…</button></div>
+  <div id="cropChoice" hidden style="display:grid;gap:8px">
+    <div class="bar"><button class="btn primary" id="cropOne">This still only</button><button class="btn" id="cropAll">All stills</button></div>
+    <p class="hint" id="cropAllHint" style="margin:0"></p>
+    <button class="btn small" id="cropBack">Back</button>
+  </div>
+</div>
+
 <div class="scrim" id="exportSheet" hidden>
   <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="exTitle">
     <h2><span id="exTitle">Export</span><button class="btn small" id="exClose">Close</button></h2>
     <div id="exOptions" style="display:grid;gap:16px">
-      <canvas class="preview" id="exPreview" width="640" height="360"></canvas>
+      <div><h3>Stills</h3><div class="review" id="review"></div></div>
       <div>
         <h3>Colour</h3>
         <p class="hint" style="margin-top:0">Code values are kept exactly as graded and labelled sRGB. No tonal or gamut conversion, so phones show it the way a graded frame should look in a normally lit room.</p>
@@ -567,6 +602,7 @@ const state = {
   rendered: [],
   decoder: { status: 'starting' },
   rangeMode: 'auto',
+  batchCrop: null,
   matrixMode: 'auto',
   driver: 'wasm',  // 'wasm' = built-in decoder for everything; 'webcodecs' = hardware preview for H.264/HEVC, built-in decoder for stills
   wcWhy: '',
@@ -699,9 +735,16 @@ function goTo(f) {
   state.cur = f; renderReadout();
   viewDirty = true; pumpWorker();
 }
-function viewRect() { const s = state.src, c = state.crop; return state.opts.crop && c && (c.w < s.w || c.h < s.h) ? c : { x: 0, y: 0, w: s.w, h: s.h }; }
+function viewRect() {
+  const s = state.src, full = { x: 0, y: 0, w: s.w, h: s.h };
+  if (typeof crop !== 'undefined' && crop.editing) return full;
+  const b = state.batchCrop || fileBars();
+  if (state.opts.crop && b) { const r = cropRect(b); if (r.w < s.w || r.h < s.h) return r; }
+  return full;
+}
 function layoutView() {
   const s = state.src; if (!s) return;
+  if (typeof crop !== 'undefined' && crop.editing) setTimeout(renderCropBox, 0);
   clampView();
   const st = $('stage').getBoundingClientRect(), S = fitScale() * zv.zoom;
   Object.assign(view.style, { width: s.w * S + 'px', height: s.h * S + 'px', left: st.width / 2 - zv.cx * S + 'px', top: st.height / 2 - zv.cy * S + 'px' });
@@ -745,7 +788,7 @@ function stageGestures() {
   const local = e => { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
   const imgAt = p => { const st = el.getBoundingClientRect(), S = fitScale() * zv.zoom; return { x: zv.cx + (p.x - st.width / 2) / S, y: zv.cy + (p.y - st.height / 2) / S }; };
   el.addEventListener('pointerdown', e => {
-    if (!state.src || e.target.closest('#zoomBadge')) return;
+    if (!state.src || crop.editing || e.target.closest('#zoomBadge')) return;
     el.setPointerCapture(e.pointerId); pts.set(e.pointerId, local(e));
     if (pts.size === 2) {
       const [a, b] = [...pts.values()], mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
@@ -827,7 +870,7 @@ function b64ToBlob(b64, type) { const bin = atob(b64), a = new Uint8Array(bin.le
 async function loadSource(file, isSample) {
   if (state.decoder.status !== 'ready') { showEmpty('The decoder didn\u2019t start.', state.decoder.msg || ''); return; }
   showEmpty(isSample ? 'Opening the test chart…' : 'Opening ' + file.name + '…', isSample ? '' : (file.size / 1e9 >= 1 ? (file.size / 1e9).toFixed(1) + ' GB' : Math.round(file.size / 1e6) + ' MB') + ' \u00b7 reading the header', true);
-  pbStop(false); pbKill();
+  pbStop(false); pbKill(); closeCrop(); state.batchCrop = null;
   state.src = null; state.marks = []; state.crop = null; state.shown = -1; thumbQ = []; zv.zoom = 1; zv.cx = zv.cy = null; renderZoomBadge();
   state.rendered.forEach(r => URL.revokeObjectURL(r.url)); state.rendered = [];
   renderAll();
@@ -1249,45 +1292,180 @@ function pbSetRate(r) {
   pb.rate = r; renderPlay();
 }
 
-/* ---------- marking ---------- */
-function thumbFromView() {
-  const src = state.src, r = viewRect(), k = view.width / src.w, w = 444, h = Math.max(1, Math.round(w * r.h / r.w));
-  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-  cv.getContext('2d').drawImage(view, r.x * k, r.y * k, r.w * k, r.h * k, 0, 0, w, h);
-  return cv.toDataURL('image/jpeg', 0.8);
+/* ---------- per-still crops ----------
+   Every marked still gets its own bar detection on its own frame (blanking can change within a project).
+   A manual crop can apply to one still, or to all stills (a batch crop, also used for stills marked later).
+   Bars are stored as {top, bottom, left, right} in source pixels, rounded up to even numbers. */
+const ZERO_BARS = { top: 0, bottom: 0, left: 0, right: 0 };
+const evenUp = v => v < 2 ? 0 : v + (v % 2);
+function normBars(b) { const o = {}; for (const k of ['top', 'bottom', 'left', 'right']) o[k] = evenUp(Math.max(0, Math.round((b && b[k]) || 0))); return o; }
+function cropRect(b) { const s = state.src; b = b || ZERO_BARS; return { x: b.left, y: b.top, w: s.w - b.left - b.right, h: s.h - b.top - b.bottom }; }
+function fileBars() { const c = state.crop; return c ? { top: c.top, bottom: c.bottom, left: c.left, right: c.right } : null; }
+const sameBars = (a, b, tol = 4) => !!(a && b) && ['top', 'bottom', 'left', 'right'].every(k => Math.abs(a[k] - b[k]) <= tol);
+function stillRect(m) { const s = state.src; return state.opts.crop && m.crop ? cropRect(m.crop) : { x: 0, y: 0, w: s.w, h: s.h }; }
+function autoCropMark(m) {
+  const s = state.src;
+  m.cropSrc = 'pending'; m.check = false; m.crop = { ...(fileBars() || ZERO_BARS) };
+  call({ type: 'detect', idxs: [m.f] }).then(r => {
+    if (state.src !== s || m.cropSrc !== 'pending') return;
+    const fb = fileBars();
+    m.crop = r.bars ? normBars(r.bars) : { ...(fb || ZERO_BARS) };
+    m.cropSrc = 'auto'; m.blank = !r.bars;
+    recomputeChecks(); makeThumb(m); renderMarks(); renderCropInfo(); if (!$('exportSheet').hidden) renderReview();
+  }, () => { if (m.cropSrc === 'pending') { m.cropSrc = 'auto'; m.blank = true; recomputeChecks(); renderMarks(); } });
 }
+// Flag auto crops worth a look: a frame too dark to judge, or blanking that differs from most of the other marked stills.
+function recomputeChecks() {
+  const autos = state.marks.filter(m => m.cropSrc === 'auto' && !m.blank), count = new Map();
+  for (const m of autos) { const k = [m.crop.top, m.crop.bottom, m.crop.left, m.crop.right].join(); count.set(k, (count.get(k) || 0) + 1); }
+  let common = null, best = 0; count.forEach((n, k) => { if (n > best) { best = n; common = k.split(',').map(Number); } });
+  const ref = common && { top: common[0], bottom: common[1], left: common[2], right: common[3] }, clear = best > autos.length / 2;
+  for (const m of state.marks) {
+    if (m.cropSrc !== 'auto') { m.check = false; continue; }
+    m.check = !!m.blank || (autos.length >= 2 && clear && !sameBars(m.crop, ref)) || (autos.length >= 2 && !clear);
+  }
+}
+function captureFull() {
+  const w = 444, h = Math.max(1, Math.round(w * view.height / view.width)), c = document.createElement('canvas');
+  c.width = w; c.height = h; c.getContext('2d').drawImage(view, 0, 0, w, h); return c;
+}
+function makeThumb(m) {
+  if (!m.full) return;
+  const s = state.src, r = stillRect(m), k = m.full.width / s.w, w = 444, h = Math.max(1, Math.round(w * r.h / r.w));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  c.getContext('2d').drawImage(m.full, r.x * k, r.y * k, r.w * k, r.h * k, 0, 0, w, h);
+  m.thumb = c.toDataURL('image/jpeg', 0.8);
+}
+function newMark(f) {
+  const m = { f, thumb: '', full: null, crop: null, cropSrc: 'pending', check: false };
+  state.marks.push(m); state.marks.sort((a, b) => a.f - b.f);
+  if (state.batchCrop) { m.crop = { ...state.batchCrop }; m.cropSrc = 'batch'; } else autoCropMark(m);
+  const set = () => { m.full = captureFull(); makeThumb(m); renderMarks(); };
+  if (state.shown === f && !viewDirty) set(); else thumbWaiters.push({ f, done: set });
+  return m;
+}
+const cropLabel = m => !state.opts.crop ? 'full frame' : m.cropSrc === 'manual' ? 'manual crop' : m.cropSrc === 'batch' ? 'batch crop' : m.cropSrc === 'pending' ? 'checking bars…' : m.check ? 'auto · check this one' : 'auto';
+function renderReview() {
+  const el = $('review'); if (!el || !state.src) return; el.innerHTML = '';
+  for (const m of state.marks) {
+    const r = stillRect(m), card = document.createElement('div'); card.className = 'rv' + (m.check && state.opts.crop ? ' check' : '');
+    card.innerHTML = '<img alt=""><div class="rvmeta"><b></b><span></span></div><button class="btn small">Adjust crop</button>';
+    if (m.thumb) card.querySelector('img').src = m.thumb;
+    card.querySelector('b').textContent = tcOf(m.f) + ' · ' + r.w + '×' + r.h;
+    card.querySelector('span').textContent = cropLabel(m);
+    card.querySelector('button').onclick = () => { $('exportSheet').hidden = true; goTo(m.f); openCrop(m.f); };
+    el.append(card);
+  }
+}
+
+/* ---------- crop editor ---------- */
+const crop = { editing: false, f: -1, bars: null, edge: 'top', saved: null, auto: false };
+function openCrop(f) {
+  const s = state.src; if (!s) return;
+  pbStop(false);
+  if (f == null) f = state.cur;
+  const m = state.marks.find(k => k.f === f);
+  Object.assign(crop, { editing: true, f, edge: 'top', auto: false, saved: { zoom: zv.zoom, cx: zv.cx, cy: zv.cy } });
+  crop.bars = m && m.crop ? { ...m.crop } : state.batchCrop ? { ...state.batchCrop } : { ...(fileBars() || ZERO_BARS) };
+  zv.zoom = 1; zv.cx = zv.cy = null; renderZoomBadge();
+  document.body.classList.add('cropping');
+  $('cropPanel').hidden = false; $('cropChoice').hidden = true; $('cropMain').hidden = false; $('cropBox').hidden = false;
+  layoutView(); renderCropBox(); syncCropEdge();
+  if (!m || m.cropSrc === 'pending') cropAutoDetect(false);
+}
+function closeCrop() {
+  if (!crop.editing) return;
+  crop.editing = false; document.body.classList.remove('cropping');
+  $('cropPanel').hidden = true; $('cropBox').hidden = true;
+  if (crop.saved) { zv.zoom = crop.saved.zoom; zv.cx = crop.saved.cx; zv.cy = crop.saved.cy; }
+  renderZoomBadge(); layoutView(); viewDirty = true; pumpWorker();
+}
+function cropAutoDetect(markAuto) {
+  const s = state.src, f = crop.f; $('cropDims').textContent = 'Detecting bars…';
+  call({ type: 'detect', idxs: [f] }).then(r => {
+    if (!crop.editing || crop.f !== f || state.src !== s) return;
+    crop.bars = r.bars ? normBars(r.bars) : { ...ZERO_BARS }; if (markAuto) crop.auto = true;
+    renderCropBox();
+  }, () => renderCropBox());
+}
+function renderCropBox() {
+  if (!crop.editing) return;
+  const s = state.src, st = $('stage').getBoundingClientRect(); clampView();
+  const S = fitScale() * zv.zoom, r = cropRect(crop.bars), X = v => st.width / 2 + (v - zv.cx) * S, Y = v => st.height / 2 + (v - zv.cy) * S;
+  Object.assign($('cropBox').style, { left: X(r.x) + 'px', top: Y(r.y) + 'px', width: r.w * S + 'px', height: r.h * S + 'px' });
+  const b = crop.bars;
+  $('cropDims').textContent = `${r.w}×${r.h} (${(r.w / r.h).toFixed(2)}:1) · T ${b.top} B ${b.bottom} L ${b.left} R ${b.right}` + (crop.auto ? ' · auto' : '');
+  document.querySelectorAll('#cropBox .ch').forEach(h => h.classList.toggle('sel', h.dataset.e === crop.edge));
+}
+function syncCropEdge() { document.querySelectorAll('#cropEdge button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.e === crop.edge))); renderCropBox(); }
+function setEdge(edge, v) {
+  const s = state.src, b = crop.bars, other = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' }[edge];
+  const span = edge === 'top' || edge === 'bottom' ? s.h : s.w;
+  b[edge] = Math.max(0, Math.min(span - b[other] - 16, Math.round(v / 2) * 2));
+  crop.auto = false; renderCropBox();
+}
+function cropBoxGestures() {
+  document.querySelectorAll('#cropBox .ch').forEach(h => {
+    let start = null;
+    h.addEventListener('pointerdown', e => {
+      e.stopPropagation(); e.preventDefault(); h.setPointerCapture(e.pointerId);
+      crop.edge = h.dataset.e; syncCropEdge(); start = { x: e.clientX, y: e.clientY, v: crop.bars[crop.edge] };
+    });
+    h.addEventListener('pointermove', e => {
+      if (!start) return;
+      const S = fitScale() * zv.zoom, d = crop.edge === 'top' ? (e.clientY - start.y) : crop.edge === 'bottom' ? (start.y - e.clientY) : crop.edge === 'left' ? (e.clientX - start.x) : (start.x - e.clientX);
+      setEdge(crop.edge, start.v + d / S);
+    });
+    const up = () => { start = null; }; h.addEventListener('pointerup', up); h.addEventListener('pointercancel', up);
+  });
+  $('cropEdge').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { crop.edge = b.dataset.e; syncCropEdge(); } });
+  $('cropMinus').onclick = () => setEdge(crop.edge, crop.bars[crop.edge] - 2);
+  $('cropPlus').onclick = () => setEdge(crop.edge, crop.bars[crop.edge] + 2);
+  $('cropAuto').onclick = () => cropAutoDetect(true);
+  $('cropFull').onclick = () => { crop.bars = { ...ZERO_BARS }; crop.auto = false; renderCropBox(); };
+  $('cropCancel').onclick = closeCrop;
+  $('cropApply').onclick = () => {
+    $('cropMain').hidden = true; $('cropChoice').hidden = false;
+    $('cropAll').textContent = crop.auto ? 'All stills (auto-detect each)' : 'All stills';
+    $('cropAllHint').textContent = crop.auto ? 'Each marked still, and any you mark from now on, gets its own bar detection.' : 'Every marked still, and any you mark from now on, uses this crop.';
+  };
+  $('cropBack').onclick = () => { $('cropMain').hidden = false; $('cropChoice').hidden = true; };
+  $('cropOne').onclick = () => {
+    let m = state.marks.find(k => k.f === crop.f);
+    if (!m) { m = newMark(crop.f); }
+    m.crop = { ...crop.bars }; m.cropSrc = crop.auto ? 'auto' : 'manual'; m.blank = false; recomputeChecks();
+    makeThumb(m); closeCrop(); renderMarks(); renderReadout(); if (!$('exportSheet').hidden) renderReview();
+    toast('Crop set for ' + tcOf(m.f) + '.');
+  };
+  $('cropAll').onclick = () => {
+    if (crop.auto) { state.batchCrop = null; state.marks.forEach(m => autoCropMark(m)); toast('Bars will be detected on each still.'); }
+    else { state.batchCrop = { ...crop.bars }; state.marks.forEach(m => { m.crop = { ...crop.bars }; m.cropSrc = 'batch'; m.check = false; makeThumb(m); }); toast('Batch crop applied to all stills.'); }
+    closeCrop(); renderMarks(); renderCropInfo();
+  };
+}
+
+/* ---------- marking ---------- */
 function toggleMark() {
   if (!state.src) return;
   const f = state.cur, i = state.marks.findIndex(m => m.f === f);
-  if (i >= 0) state.marks.splice(i, 1);
-  else {
-    const m = { f, thumb: '' }; state.marks.push(m); state.marks.sort((a, b) => a.f - b.f);
-    const set = () => { m.thumb = thumbFromView(); renderMarks(); };
-    if (state.shown === f && !viewDirty) set(); else thumbWaiters.push({ f, done: set });
-  }
+  if (i >= 0) { state.marks.splice(i, 1); recomputeChecks(); } else newMark(f);
   renderMarks(); renderReadout();
 }
 
 /* ---------- export ---------- */
 const tcOf = f => framesToTC(state.src.tcStart + f, state.src.tcBase, state.src.tcDrop);
 const baseName = () => state.src.name.replace(/\.[^.]+$/, '').replace(/[^\w\-]+/g, '_').slice(0, 60) || 'still';
-function outRect() { const s = state.src, c = state.crop; return state.opts.crop && c ? { x: c.x, y: c.y, w: c.w, h: c.h } : { x: 0, y: 0, w: s.w, h: s.h }; }
-function drawPreview() {
-  const cv = $('exPreview'); if (!state.src || !view.width) return;
-  const r = outRect(), k = view.width / state.src.w, W = 640, H = Math.round(W * r.h / r.w);
-  cv.width = W; cv.height = H;
-  cv.getContext('2d').drawImage(view, r.x * k, r.y * k, r.w * k, r.h * k, 0, 0, W, H);
-}
+function drawPreview() { renderReview(); }
 async function renderStills() {
-  const src = state.src, marks = state.marks.slice(), r = outRect();
+  const src = state.src, marks = state.marks.slice(), rects = marks.map(stillRect);
   state.rendered.forEach(x => URL.revokeObjectURL(x.url)); state.rendered = [];
   $('exOptions').hidden = true; $('exRun').hidden = false; $('results').innerHTML = ''; $('saveBar').hidden = true; $('saveHint').hidden = true; $('exBack').hidden = true;
   setStatus(''); $('prog').style.width = '0%';
-  if (state.opts.fmt === 'png' && r.w * r.h > 16.7e6) { setStatus('This frame is larger than Safari allows for an image canvas (about 16.7 megapixels), so stills above 4K DCI can\u2019t be saved here.', true); $('exBack').hidden = false; return; }
+  if (state.opts.fmt === 'png' && rects.some(r => r.w * r.h > 16.7e6)) { setStatus('This frame is larger than Safari allows for an image canvas (about 16.7 megapixels), so stills above 4K DCI can\u2019t be saved here.', true); $('exBack').hidden = false; return; }
   const fmt = state.opts.fmt, ext = fmt === 'jpg' ? 'jpg' : 'png', type = ext === 'png' ? 'image/png' : 'image/jpeg';
   for (let k = 0; k < marks.length; k++) {
     setStatus(`Rendering ${k + 1} of ${marks.length}…` + (state.src.info.intra ? '' : ' H.264 and HEVC stills take a few seconds each, because each one is decoded from the nearest keyframe.'));
-    let blob = null;
+    let blob = null; const r = rects[k];
     try {
       if (ext === 'jpg') {
         // decoded, dithered and JPEG-encoded (q95, 4:4:4) inside the built-in decoder; then labelled sRGB
@@ -1313,7 +1491,8 @@ async function renderStills() {
     $('prog').style.width = ((k + 1) / marks.length * 100) + '%';
   }
   if (state.rendered.length) {
-    setStatus(`${state.rendered.length} still${state.rendered.length > 1 ? 's' : ''} · ${r.w}×${r.h} · code values, sRGB · ${fmt === 'jpg' ? 'JPEG q95 4:4:4' : fmt === 'png16' ? '16-bit PNG' : '8-bit PNG'}`);
+    const sizes = [...new Set(rects.slice(0, state.rendered.length).map(r => r.w + '×' + r.h))];
+    setStatus(`${state.rendered.length} still${state.rendered.length > 1 ? 's' : ''} · ${sizes.length === 1 ? sizes[0] : 'mixed sizes'} · code values, sRGB · ${fmt === 'jpg' ? 'JPEG q95 4:4:4' : fmt === 'png16' ? '16-bit PNG' : '8-bit PNG'}`);
     $('saveBar').hidden = false; $('saveHint').hidden = false;
   }
   $('exBack').hidden = false;
@@ -1374,9 +1553,10 @@ function renderMarks() {
   for (const m of state.marks) {
     const b = document.createElement('button'); b.className = 'still' + (m.f === state.cur ? ' cur' : ''); b.dataset.f = m.f; b.setAttribute('aria-label', 'Go to ' + tcOf(m.f));
     b.innerHTML = '<img alt=""><span></span>'; if (m.thumb) b.querySelector('img').src = m.thumb; b.querySelector('span').textContent = tcOf(m.f);
+    if (state.opts.crop && (m.check || m.cropSrc === 'manual' || m.cropSrc === 'batch')) { const cb = document.createElement('i'); cb.className = 'cb' + (m.check ? ' check' : ''); cb.textContent = m.check ? 'Check crop' : m.cropSrc === 'manual' ? 'Manual' : 'Batch'; b.append(cb); }
     b.onclick = () => goTo(m.f);
     const x = document.createElement('button'); x.className = 'x'; x.textContent = '×'; x.setAttribute('aria-label', 'Remove mark ' + tcOf(m.f));
-    x.onclick = e => { e.stopPropagation(); state.marks = state.marks.filter(k => k.f !== m.f); renderMarks(); renderReadout(); };
+    x.onclick = e => { e.stopPropagation(); state.marks = state.marks.filter(k => k.f !== m.f); recomputeChecks(); renderMarks(); renderReadout(); };
     b.append(x); t.append(b);
   }
   $('ticks').innerHTML = s ? state.marks.map(m => `<div class="tick" style="left:${(m.f + 0.5) / s.frames * 100}%"></div>`).join('') : '';
@@ -1406,14 +1586,11 @@ function renderGuides() {
   g.hidden = false;
 }
 function renderCropInfo() {
-  const s = state.src, c = state.crop, h = $('cropHint');
+  const s = state.src, h = $('cropHint');
   if (!s) { h.textContent = ''; return; }
-  if (!c) { h.textContent = 'Detecting bars…'; return; }
-  if (c.w === s.w && c.h === s.h) h.textContent = `No bars found. Stills export at ${s.w}×${s.h}.`;
-  else {
-    const parts = []; if (c.top || c.bottom) parts.push(`${c.top}px top, ${c.bottom}px bottom`); if (c.left || c.right) parts.push(`${c.left}px left, ${c.right}px right`);
-    h.textContent = `Bars: ${parts.join('; ')}. Exports ${c.w}×${c.h} (${(c.w / c.h).toFixed(2)}:1).`;
-  }
+  const n = state.marks.filter(m => m.check).length;
+  h.textContent = state.batchCrop ? 'A batch crop is set for all stills. Adjust any still to change it.'
+    : 'Each still is checked for bars on its own frame.' + (n ? ` ${n} still${n > 1 ? 's are' : ' is'} worth a look (blanking differs from the others, or the frame is too dark to judge).` : '');
 }
 function renderDecoder() {
   const d = state.decoder, el = $('decSummary');
@@ -1464,6 +1641,8 @@ $('file').onchange = e => {
 document.addEventListener('dblclick', e => { if (e.target.closest('button, .strip, .jog, .stage')) e.preventDefault(); }, { passive: false });
 $('prev').onclick = () => goTo(state.cur - 1);
 $('playBtn').onclick = pbToggle;
+$('cropBtn').onclick = () => openCrop();
+cropBoxGestures();
 $('speedBtn').onclick = () => pbSetRate(pb.rate === 1 ? 0.5 : 1);
 document.addEventListener('visibilitychange', () => { if (document.hidden) pbStop(); });
 renderPlay();
@@ -1501,7 +1680,7 @@ jogOn($('jog'), $('ribs'));
 
 stageGestures();
 document.addEventListener('keydown', e => {
-  if (!state.src || !$('exportSheet').hidden || !$('infoSheet').hidden || e.target.tagName === 'SELECT') return;
+  if (!state.src || crop.editing || !$('exportSheet').hidden || !$('infoSheet').hidden || e.target.tagName === 'SELECT') return;
   if (e.key === 'ArrowLeft') { goTo(state.cur - (e.shiftKey ? 10 : 1)); e.preventDefault(); }
   else if (e.key === 'ArrowRight') { goTo(state.cur + (e.shiftKey ? 10 : 1)); e.preventDefault(); }
   else if (e.key === 'm' || e.key === 'M') toggleMark();
@@ -1529,7 +1708,7 @@ function setLook(monitor) {
 $('lookMonitor').onchange = e => setLook(e.target.checked);
 syncSuite();
 $('cropToggle').checked = state.opts.crop;
-$('cropToggle').onchange = e => { state.opts.crop = e.target.checked; saveOpts(); zv.zoom = 1; zv.cx = zv.cy = null; renderZoomBadge(); renderGuides(); layoutView(); viewDirty = true; pumpWorker(); drawPreview(); };
+$('cropToggle').onchange = e => { state.opts.crop = e.target.checked; saveOpts(); state.marks.forEach(makeThumb); renderMarks(); renderReview(); zv.zoom = 1; zv.cx = zv.cy = null; renderZoomBadge(); renderGuides(); layoutView(); viewDirty = true; pumpWorker(); drawPreview(); };
 $('exportBtn').onclick = () => { pbStop(); $('exportSheet').hidden = false; $('exOptions').hidden = false; $('exRun').hidden = true; renderCropInfo(); drawPreview(); };
 $('exClose').onclick = () => $('exportSheet').hidden = true;
 $('exBack').onclick = () => { $('exOptions').hidden = false; $('exRun').hidden = true; drawPreview(); };
